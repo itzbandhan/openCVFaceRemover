@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <h1>Face Quarantine</h1>
+  <h1 id="title">Face Quarantine</h1>
   <p>Runs only on this computer. Nothing is uploaded.</p>
   <button id="quit" class="plain">Quit</button>
 </header>
@@ -18,7 +18,7 @@
 <main>
   <section>
     <h2>1. Who should be removed?</h2>
-    <p class="hint">Add 4–5 clear photos of <strong>the same person</strong>. Different angles, lighting and ages help. For someone else, run it again afterwards.</p>
+    <p class="hint">Add 4–5 clear photos of <strong>the same person</strong>. Different angles, lighting and ages help. For someone else, run it again afterwards.<span class="auto-only"> They must be alone in each photo, so crop anyone else out.</span></p>
     <label id="drop" class="drop">
       <input id="files" type="file" multiple accept="image/*,.heic,.heif">
       <span><strong>Choose photos</strong> or drop them here</span>
@@ -28,7 +28,7 @@
     <label id="accept-row" class="check" hidden><input id="accept" type="checkbox"> Continue without the photos marked in red</label>
   </section>
 
-  <section>
+  <section class="review-only">
     <h2>2. Where should it look?</h2>
     <p class="hint">Folders inside the ones you pick are included.</p>
     <ul id="folders" class="folders"></ul>
@@ -36,13 +36,29 @@
     <label class="check"><input id="thorough" type="checkbox"> Look harder for small faces in group photos (much slower)</label>
   </section>
 
-  <section>
-    <h2>3. Scan</h2>
-    <button id="scan" class="primary" disabled>Start scan</button>
-    <span id="scan-hint" class="hint"></span>
+  <section class="auto-only">
+    <h2>2. Start</h2>
+    <p>Every photo and video with <strong>the person shown above</strong> will be deleted, including ones with other people in them. There is no undo.</p>
+    <p class="hint">It searches all of these. Unplug any backup drive you want to keep as it is.</p>
+    <ul id="places" class="places"></ul>
+    <p id="unopened" class="note" hidden></p>
+    <p class="hint">Doubtful matches are moved to a “_set_aside” folder instead. After you start, it asks nothing more. You can close this page, but keep the terminal window open.</p>
+    <label class="check"><input id="erase" type="checkbox" checked> When finished, erase the photos added above and all saved face data. Untick to search again later without a full scan.</label>
+    <form id="sweep-form">
+      <label id="sweep-label" for="sweep-word">Type DELETE to start</label>
+      <div class="bar"><input id="sweep-word" type="text" autocomplete="off"><button id="sweep" class="danger">Start deleting</button></div>
+    </form>
+    <p id="sweep-hint" class="hint"></p>
+  </section>
+
+  <section id="scan-section">
+    <h2 class="review-only">3. Scan</h2>
+    <button id="scan" class="primary review-only" disabled>Start scan</button>
+    <span id="scan-hint" class="hint review-only"></span>
     <div id="progress" hidden>
       <progress id="bar"></progress>
       <p><span id="phase"></span> <button id="cancel">Stop</button></p>
+      <p id="note"></p>
     </div>
   </section>
 
@@ -71,7 +87,7 @@
   </section>
 
   <section id="quarantine" hidden>
-    <h2>Quarantined files</h2>
+    <h2 id="quarantine-title">Quarantined files</h2>
     <p class="hint">Look through these folders in your file manager before deleting anything.</p>
     <ul id="quarantines" class="folders"></ul>
   </section>

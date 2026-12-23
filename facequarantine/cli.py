@@ -155,7 +155,7 @@ def validate(p: argparse.ArgumentParser, a: argparse.Namespace) -> None:
 
 
 def load_references(a: argparse.Namespace, cache: Cache, settings: ScanSettings, engine,
-                    notes: dict[str, str] | None = None) -> References:
+                    notes: dict[str, str] | None = None, alone: bool = False) -> References:
     """Validate the reference folder. notes receives {file name: problem, or "" if used}."""
     notes = {} if notes is None else notes
     paths = sorted(p for p in a.refs.iterdir()
@@ -170,10 +170,10 @@ def load_references(a: argparse.Namespace, cache: Cache, settings: ScanSettings,
     for item in items:
         name = os.path.basename(item.path)
         result = cache.load(item, signature)
-        face, why = pick_reference_face(result, accept) if result else (None, uncached.get(item.path, "failed"))
+        face, why = pick_reference_face(result, accept, alone) if result else (None, uncached.get(item.path, "failed"))
         if face is None:
             notes[name] = why
-            if result and len(result.faces) > 1:
+            if result and len(result.faces) > 1 and not alone:
                 groups[name] = result
             else:
                 log.warning("  UNUSABLE %s: %s", name, why)

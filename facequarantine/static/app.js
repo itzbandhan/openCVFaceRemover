@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const PAGE = 60;
 let refs = [], refsProblem = "", folders = [], results = [], running = false, listingPath = "";
+let auto = false, sweepInfo = null;
 let choices = new Map();              // id -> ticked by hand, overriding the slider
 const shown = { yes: PAGE, no: PAGE };
 
@@ -53,6 +54,7 @@ async function follow() {
         text += minutes > 90 ? `, about ${Math.round(minutes / 60)} hours left` : `, about ${minutes} min left`;
       }
       $("phase").textContent = text;
+      $("note").textContent = job.note;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   } finally { running = false; update(); }
@@ -88,7 +90,7 @@ async function loadRefs() {
     remove.setAttribute("aria-label", `Remove ${ref.name}`);
     remove.onclick = guard(async () => { await api("/api/refs/remove", { name: ref.name }); await checkRefs(); });
     return el("li", { className: waiting ? "" : ref.problem ? "bad" : "ok" },
-      el("img", { src: `/api/ref-image?name=${encodeURIComponent(ref.name)}`, alt: ref.name }),
+      el("img", { src: `/api/ref-image?name=${encodeURIComponent(ref.name)}&v=${waiting ? 0 : 1}`, alt: ref.name }),
       el("span", { textContent: waiting ? "Checking…" : ref.problem ? `Not used: ${ref.problem}` : "Good" }), remove);
   }));
   update();
@@ -132,6 +134,16 @@ async function open(path) {
   if (!data.folders.length) rows.push(el("li", {}, el("span", { className: "open", textContent: "No folders in here" })));
   $("listing").replaceChildren(...rows);
   $("listing").scrollTop = 0;
+}
+
+// Automatic mode -------------------------------------------------------
+async function loadSweep() {
+  sweepInfo = await api("/api/sweep");
+  $("places").replaceChildren(...sweepInfo.places.map((p) => el("li", {
+    textContent: p.path === "/" ? "This computer’s main drive" : p.path + (p.read_only ? " (read-only, so nothing can be deleted there)" : "") })));
+  $("unopened").hidden = !sweepInfo.unopened.length;
+  $("unopened").textContent = `Not open, so not searched: ${sweepInfo.unopened.join(", ")}. To include them, open them in your file manager, then reload this page.`;
+  update();
 }
 
 // Results --------------------------------------------------------------
@@ -221,6 +233,16 @@ function update() {
   $("progress").hidden = !running;
   for (const id of ["files", "quit", "thorough", "add-folder"]) $(id).disabled = running;
   for (const button of document.querySelectorAll("#refs button, #folders button, #quarantines button")) button.disabled = running;
+  if (auto && sweepInfo) {
+    const again = sweepInfo.unfinished, ready = usable && !bad && good >= 3;
+    $("sweep-label").hidden = $("sweep-word").hidden = again;
+    $("sweep").textContent = again ? "Continue" : "Start deleting";
+    $("sweep").disabled = running || !ready || (!again && $("sweep-word").value !== "DELETE");
+    $("erase").disabled = $("sweep-word").disabled = running || again;
+    $("sweep-hint").textContent = running ? "" : !ready ? "Add at least 3 good photos of the person and remove any marked in red." : again ? "The last run was not finished." : "";
+    $("accept-row").hidden = true;
+    $("scan-section").hidden = !running;
+  }
   totals();
 }
 
@@ -240,6 +262,16 @@ $("scan").onclick = guard(async () => {
   await api("/api/scan", { folders, thorough: $("thorough").checked });
   if ((await follow()).state === "done") await loadResults();
 });
+$("sweep-word").oninput = update;
+$("sweep-form").onsubmit = guard(async (event) => {
+  event.preventDefault();
+  if ($("sweep").disabled) return;
+  say("");
+  await api("/api/sweep/start", { confirm: $("sweep-word").value, erase: $("erase").checked });
+  $("sweep-word").value = "";
+  await follow();
+  await loadRefs(); await loadSweep(); await loadQuarantines();
+});
 $("cancel").onclick = guard(async () => { await api("/api/cancel", {}); $("phase").textContent = "Stopping…"; });
 $("slider").oninput = () => { shown.yes = shown.no = PAGE; draw(); };
 for (const key of ["yes", "no"]) $(`${key}-more`).onclick = () => { shown[key] += PAGE; draw(); };
@@ -252,9 +284,18 @@ $("move").onclick = guard(async () => {
 $("quit").onclick = guard(async () => { await api("/api/quit", {}); document.body.replaceChildren(el("main", {}, el("p", { textContent: "Closed. You can close this tab." }))); });
 
 guard(async () => {                    // pick up where a reloaded page left off
+  auto = (await api("/api/mode")).auto;
+  if (auto) {
+    document.body.className = "auto";
+    document.title = $("title").textContent = "Photo Cleaner";
+    $("quarantine-title").textContent = "Set aside";
+    await loadSweep();
+  }
   await loadRefs(); await loadQuarantines();
   const job = await api("/api/status");
-  if (job.state === "running") { await follow(); await loadRefs(); await loadQuarantines(); }
+  if (auto && job.kind === "sweep" && job.message) say(job.message, job.state === "error");
+  if (auto && job.state !== "running" && refs.some((r) => r.problem === "not checked yet")) await checkRefs();
+  if (job.state === "running") { await follow(); await loadRefs(); await loadQuarantines(); if (auto) await loadSweep(); }
   await loadResults();
   update();
 })();

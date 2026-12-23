@@ -1,6 +1,8 @@
 """Build dist/FaceQuarantine.zip (both systems) or a smaller zip for one system.
 
-    python installer/build_zip.py <folder with uv wheels> [linux|windows]
+    python installer/build_zip.py <folder with uv wheels> [linux|windows|cleaner]
+
+"cleaner" builds dist/PhotoCleaner-linux.zip, which opens in automatic mode.
 
 Get the wheels with: pip download --no-deps --only-binary=:all: uv==0.14.0
   --platform win_amd64   (and again with manylinux2014_x86_64)
@@ -18,7 +20,7 @@ TOP = "FaceQuarantine"
 
 
 def add(archive: zipfile.ZipFile, name: str, data: bytes, executable: bool = False) -> None:
-    info = zipfile.ZipInfo(f"{TOP}/{name}", (2026, 1, 1, 0, 0, 0))
+    info = zipfile.ZipInfo(f"{Path(archive.filename).stem.split('-')[0]}/{name}", (2026, 1, 1, 0, 0, 0))
     info.create_system = 3  # Unix, so the executable bit is kept
     info.external_attr = (0o100755 if executable else 0o100644) << 16
     info.compress_type = zipfile.ZIP_DEFLATED
@@ -32,18 +34,22 @@ def text(path: Path, newline: str) -> bytes:
 def main() -> None:
     wheels = Path(sys.argv[1])
     only = sys.argv[2] if len(sys.argv) > 2 else ""
-    if only not in ("", "linux", "windows"):
-        sys.exit("The second argument must be linux or windows.")
-    target = ROOT / "dist" / (f"{TOP}-{only}.zip" if only else f"{TOP}.zip")
+    if only not in ("", "linux", "windows", "cleaner"):
+        sys.exit("The second argument must be linux, windows or cleaner.")
+    cleaner = only == "cleaner"
+    if cleaner:
+        only = "linux"
+    name = "PhotoCleaner" if cleaner else TOP
+    target = ROOT / "dist" / (f"{name}-{only}.zip" if only else f"{name}.zip")
     target.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(target, "w") as archive:
         if only != "windows":
-            for name in ("install.sh", "start.sh"):
+            for name in ("install.sh", "run.sh" if cleaner else "start.sh"):
                 add(archive, name, text(HERE / name, "\n"), executable=True)
         if only != "linux":
             for name in ("install.bat", "start.bat"):
                 add(archive, name, text(HERE / name, "\r\n"))
-        add(archive, "README.txt", text(HERE / "README.txt", "\r\n"))
+        add(archive, "README.txt", text(HERE / ("README-cleaner.txt" if cleaner else "README.txt"), "\r\n"))
         add(archive, "app/requirements.lock", text(HERE / "requirements.lock", "\n"))
         add(archive, "app/face_quarantine.py", text(ROOT / "face_quarantine.py", "\n"))
         for path in sorted((ROOT / "facequarantine").rglob("*")):

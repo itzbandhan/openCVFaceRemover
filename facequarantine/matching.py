@@ -37,6 +37,7 @@ class References:
     names: list[str]
     vectors: np.ndarray  # (n, 512), L2-normalised
     excluded: dict[str, str] = field(default_factory=dict)  # name: reason
+    boxes: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
 
 
 def _area(face: Face) -> float:
@@ -44,14 +45,20 @@ def _area(face: Face) -> float:
     return max(0.0, x2 - x1) * max(0.0, y2 - y1)
 
 
-def pick_reference_face(result: ScanResult, accept: FaceFilter) -> tuple[Face | None, str]:
-    """Return the single unambiguous face, or None and the reason."""
+def pick_reference_face(result: ScanResult, accept: FaceFilter,
+                        alone: bool = False) -> tuple[Face | None, str]:
+    """Return the single unambiguous face, or None and the reason.
+
+    alone rejects even small faces in the background.
+    """
     if result.status == "error":
         return None, result.error
     faces = sorted((f for f in result.faces if accept.accepts(f)), key=_area, reverse=True)
     if not faces:
         weak = len(result.faces)
         return None, f"no usable face ({weak} rejected as weak/small)" if weak else "no face found"
+    if alone and sum(f.det_score >= 0.5 for f in result.faces) > 1:
+        return None, "someone else is in this photo; crop it so only this person is left"
     if len(faces) > 1 and _area(faces[1]) >= BACKGROUND_AREA_RATIO * _area(faces[0]):
         return None, f"{len(faces)} faces, unclear which is the target; crop to one person"
     return faces[0], ""
@@ -84,7 +91,7 @@ def build_references(faces: dict[str, Face], min_agreement: float) -> References
             f"references {names[0]} and {names[1]} look like different people; "
             "check --refs, or lower --min-ref-agreement if they really are the same person"
         )
-    return References(names, vectors, excluded)
+    return References(names, vectors, excluded, {n: faces[n].bbox for n in names})
 
 
 def add_from_group(refs: References, name: str, result: ScanResult, accept: FaceFilter) -> bool:
@@ -96,6 +103,7 @@ def add_from_group(refs: References, name: str, result: ScanResult, accept: Face
             or sims[order[0]] - sims[order[1]] < GROUP_MIN_MARGIN:
         return False
     refs.names.append(name)
+    refs.boxes[name] = faces[order[0]].bbox
     refs.vectors = np.vstack([refs.vectors, faces[order[0]].embedding])
     return True
 

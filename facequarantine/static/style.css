@@ -62,3 +62,7 @@ dialog::backdrop { background: #0008; }
 .listing .open { flex: 1; text-align: left; border: 0; background: none; overflow-wrap: anywhere; }
 .listing .add { min-height: 32px; padding: 2px 12px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 240px; overflow: auto; }
+
+body:not(.auto) .auto-only, body.auto .review-only { display: none !important; }
+.places { margin: 0 0 12px; } .places li { overflow-wrap: anywhere; padding: 2px 0; }
+#sweep-form { margin-top: 16px; } #sweep-form input { max-width: 220px; } #note { font-weight: 600; }

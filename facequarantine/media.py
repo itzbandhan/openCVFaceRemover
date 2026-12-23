@@ -7,7 +7,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Collection, Iterable, Iterator
 
 # Must be set before cv2 is imported; corrupt videos otherwise flood stderr.
 os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")
@@ -29,16 +29,18 @@ cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
 Image.MAX_IMAGE_PIXELS = 300_000_000  # allow 200 MP phone photos; errors at 2x this
 
 HEIF_EXTS = {".heic", ".heif"}
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"} | (HEIF_EXTS if HEIF_AVAILABLE else set())
-VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".m4v", ".avi", ".webm", ".mts", ".m2ts", ".3gp"}
+IMAGE_EXTS = {
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".avif",
+} | (HEIF_EXTS if HEIF_AVAILABLE else set())
+VIDEO_EXTS = {
+    ".mp4", ".mov", ".mkv", ".m4v", ".avi", ".webm", ".mts", ".m2ts", ".3gp",
+    ".wmv", ".flv", ".mpg", ".mpeg", ".vob",
+}
 RAW_EXTS = {
     ".dng", ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".sr2", ".raf", ".orf", ".rw2",
     ".pef", ".srw", ".raw", ".rwl", ".3fr", ".iiq", ".x3f",
 }
-OTHER_MEDIA_EXTS = {
-    ".gif", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".jp2", ".psd",
-    ".wmv", ".flv", ".mpg", ".mpeg", ".vob",
-}
+OTHER_MEDIA_EXTS = {".jxl", ".jp2", ".psd"}
 
 # Directories macOS/Windows apps treat as databases. Moving files out of them
 # corrupts the library, so they are never entered.
@@ -50,6 +52,8 @@ SYSTEM_DIRS = {
 }
 # Application data, not personal photos. Reported as skipped.
 PROGRAM_DIRS = {"program files", "program files (x86)", "programdata", "appdata"}
+# A thorough walk also enters trash, caches, app data and earlier quarantine folders.
+THOROUGH_SKIP = {"System Volume Information", "lost+found", "program files", "program files (x86)"}
 QUARANTINE_MARKER = ".face_quarantine"
 # Cloud placeholders (iCloud, OneDrive): reading one would trigger a download.
 SF_DATALESS = 0x40000000
@@ -80,7 +84,8 @@ def dir_id(path: str | Path) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
-def walk_media(root: Path, exclude_ids: set[tuple[int, int]]) -> Iterator[MediaItem]:
+def walk_media(root: Path, exclude_ids: set[tuple[int, int]], thorough: bool = False,
+               skip_paths: Collection[str] = (), skip_names: Collection[str] = ()) -> Iterator[MediaItem]:
     """Yield every media-like file under root, including ones that will be skipped."""
     errors: list[OSError] = []
 
@@ -93,11 +98,16 @@ def walk_media(root: Path, exclude_ids: set[tuple[int, int]]) -> Iterator[MediaI
         keep = []
         for name in sorted(dirnames):
             full = os.path.join(folder, name)
-            if name in SYSTEM_DIRS or name.startswith(".Trash-"):
+            if full in skip_paths or name in skip_names:
+                continue
+            if thorough:
+                if name in THOROUGH_SKIP or name.lower() in THOROUGH_SKIP:
+                    continue
+            elif name in SYSTEM_DIRS or name.startswith(".Trash-"):
                 continue
             if os.path.islink(full) or os.path.isjunction(full):
                 continue
-            if name.lower() in PROGRAM_DIRS or (
+            if (not thorough and name.lower() in PROGRAM_DIRS) or (
                     name.lower() == "windows" and os.path.isdir(os.path.join(full, "System32"))):
                 yield MediaItem(full, "directory", 0, 0, skip_reason="system or program folder")
                 continue
@@ -111,7 +121,7 @@ def walk_media(root: Path, exclude_ids: set[tuple[int, int]]) -> Iterator[MediaI
             except OSError as exc:
                 yield failed(exc)
                 continue
-            if os.path.exists(os.path.join(full, QUARANTINE_MARKER)):
+            if not thorough and os.path.exists(os.path.join(full, QUARANTINE_MARKER)):
                 continue  # quarantine folder from another run
             keep.append(name)
         dirnames[:] = keep

@@ -62,11 +62,15 @@ def scan(
     label: str = "Scanning",
     progress: Callable[[int, int], None] | None = None,
     cancel: threading.Event | None = None,
+    on_result: Callable[[MediaItem, ScanResult], None] | None = None,
+    settled: Callable[[ScanResult], bool] | None = None,
 ) -> dict[str, str]:
     """Process items into the cache. Returns {path: error} for failures not cached.
 
     The frame queue is bounded, so memory stays flat regardless of library size.
     One model instance is shared; ONNX Runtime parallelises inside each call.
+    on_result runs after each finished file. settled may end a video early; that
+    partial result reaches on_result but is not cached.
     """
     if not items:
         return {}
@@ -76,6 +80,7 @@ def scan(
         todo.put(index)
     ready: queue.Queue[_Frame | _Done] = queue.Queue(maxsize=workers * 2)
     stop = threading.Event()
+    ended: set[int] = set()  # videos that need no more frames
 
     def send(message: _Frame | _Done) -> bool:
         while not stop.is_set():
@@ -100,6 +105,8 @@ def scan(
                     for timestamp, frame in sampler:
                         if not send(_Frame(index, timestamp, frame)):
                             return
+                        if index in ended:
+                            break
                     result.frame_count, result.duration_sec = sampler.frames, sampler.duration
                     if sampler.failed:
                         total = sampler.frames + sampler.failed
@@ -138,7 +145,7 @@ def scan(
                 except queue.Empty:
                     continue
                 if isinstance(message, _Frame):
-                    if message.index in inference_errors:
+                    if message.index in inference_errors or message.index in ended:
                         continue
                     bucket = partial.setdefault(message.index, ScanResult())
                     try:
@@ -155,6 +162,8 @@ def scan(
                         continue
                     bucket.faces.extend(found)
                     bucket.timestamps.extend([message.timestamp] * len(found))
+                    if found and settled is not None and message.timestamp is not None and settled(bucket):
+                        ended.add(message.index)
                     continue
 
                 item = items[message.index]
@@ -170,7 +179,10 @@ def scan(
                         faces_found += len(result.faces)
                     else:
                         failures += 1
-                    cache.store(item, settings.signature(item.media_type), result)
+                    if message.index not in ended:
+                        cache.store(item, settings.signature(item.media_type), result)
+                    if on_result is not None:
+                        on_result(item, result)
                 finished += 1
                 bar.update(1)
                 if progress is not None:

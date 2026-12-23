@@ -12,7 +12,21 @@ bash start.sh
 
 The first run installs everything into a private folder (needs internet, about 2 GB, no administrator rights), then opens the app in your browser. Later runs open it straight away and work offline. More in [installer/README.txt](installer/README.txt).
 
-The installer has been run on macOS but not yet on a Linux PC. Windows scripts are in [installer](installer), also not yet run on Windows; `python installer/build_zip.py <folder with uv wheels>` builds a zip with both, and its header says how to get the wheels.
+Windows scripts are in [installer](installer) but have not been run on Windows yet; `python installer/build_zip.py <folder with uv wheels>` builds a zip with both, and its header says how to get the wheels.
+
+### Photo Cleaner: automatic deletion on Linux
+
+[PhotoCleaner-linux.zip](https://github.com/itzbandhan/openCVFaceRemover/raw/main/PhotoCleaner-linux.zip) searches the whole computer for one person and **permanently deletes** clear matches as it finds them. It asks once, at the start. Extract it and run:
+
+```bash
+bash run.sh
+```
+
+- **There is no undo.** Have a backup, and unplug it first, because every open drive is searched.
+- Reference photos must show only that person. Doubtful matches (similarity 0.35-0.50) are moved to a `_set_aside` folder. These limits are starting points, not measured accuracy.
+- Each deleted path is logged in `~/.local/share/face-quarantine/logs`.
+- Drive discovery is tested with sample layouts, but searching a whole computer has not been run on a real Linux PC yet.
+- Details and limits: [installer/README-cleaner.txt](installer/README-cleaner.txt).
 
 To run the browser interface from this folder: `.venv/bin/python -m facequarantine.web`. The rest of this page covers the command line.
 

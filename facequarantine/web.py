@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 import cv2
 import numpy as np
 
+from . import machine
 from .cache import Cache
 from .cli import REF_EXTS, Row, evaluate, load_references, parser, write_report
 from .engine import FaceEngine
@@ -38,12 +39,14 @@ from .matching import BadReferences
 from .media import MediaError, MediaItem, TransientError, dir_id, load_frame, load_image, walk_media
 from .quarantine import Manifest, ManifestError, delete_quarantined, find_manifests, rollback
 from .scan import ScanCancelled, ScanSettings, scan
+from .sweep import Sweeper, exclusions, summary
 
 log = logging.getLogger("facequarantine")
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}
 QUARANTINE_NAME = "_face_quarantine"
 LOWEST_SHOWN = 0.25  # the sensitivity slider cannot go below this
+MIN_SWEEP_REFS = 3
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_JSON = 20 * 1024 * 1024
 COOKIE = "fq_token"
@@ -70,6 +73,7 @@ class Job:
     total: int = 0
     started: float = 0.0
     message: str = ""
+    note: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
@@ -133,8 +137,12 @@ def shortcuts() -> list[dict[str, str]]:
 
 
 class App:
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, auto: bool = False) -> None:
         self.home = home
+        self.auto = auto  # find and delete without review; see sweep.py
+        self.sweep_file = home / "sweep.json"
+        self.user_home = Path(os.environ.get("FACE_QUARANTINE_USER_HOME") or Path.home())
+        self.boxes: dict[str, tuple[float, float, float, float]] = {}
         self.refs_dir = home / "refs"
         self.state_file = home / "quarantines.json"
         self.token = secrets.token_urlsafe(24)
@@ -148,8 +156,10 @@ class App:
         self.max_side = 1920
         self.preview_slots = threading.Semaphore(3)
         self._engine: tuple[int, FaceEngine] | None = None
-        shutil.rmtree(self.refs_dir, ignore_errors=True)  # our own copies from last time
-        self.refs_dir.mkdir(parents=True)
+        if not (auto and self.sweep_state()):  # an unfinished run keeps its photos
+            shutil.rmtree(self.refs_dir, ignore_errors=True)  # our own copies from last time
+        self.refs_dir.mkdir(parents=True, exist_ok=True)
+        self.notes = {p.name: "not checked yet" for p in sorted(self.refs_dir.iterdir())}
 
     # --- jobs: one at a time
 
@@ -216,6 +226,7 @@ class App:
         target.write_bytes(data)
         self.notes[target.name] = "not checked yet"
         self.results = {}
+        self.sweep_file.unlink(missing_ok=True)  # different photos need a new confirmation
 
     def remove_reference(self, name: str) -> None:
         if self.job.state == "running":
@@ -224,15 +235,17 @@ class App:
             (self.refs_dir / name).unlink(missing_ok=True)
             del self.notes[name]
             self.results = {}
+            self.sweep_file.unlink(missing_ok=True)
 
     def check_references(self) -> str:
         self.phase("Checking your photos")
         a, settings = self.options(False)
         notes: dict[str, str] = {}
         cache = Cache(a.cache)
-        self.refs_problem = ""
+        self.refs_problem, self.boxes = "", {}
         try:
-            load_references(a, cache, settings, lambda: self.engine(a.det_size, a.device), notes)
+            refs = load_references(a, cache, settings, lambda: self.engine(a.det_size, a.device), notes, self.auto)
+            self.boxes = refs.boxes
         except BadReferences as exc:
             self.refs_problem = str(exc)
         finally:
@@ -367,13 +380,86 @@ class App:
         outcome = delete_quarantined(folder, True, False)
         return self._outcome(f"Permanently deleted {outcome.done} file(s).", outcome.problems)
 
+    # --- automatic mode
+
+    def sweep_state(self) -> dict[str, Any] | None:
+        """Settings of a confirmed run that has not finished, or None."""
+        try:
+            state = json.loads(self.sweep_file.read_text(encoding="utf-8"))
+            return state if isinstance(state, dict) and "log" in state else None
+        except (OSError, ValueError):
+            return None
+
+    def sweep_info(self) -> dict[str, Any]:
+        return {"unfinished": self.sweep_state() is not None, "unopened": machine.unopened(),
+                "places": [{"path": str(p.path), "read_only": p.read_only} for p in machine.places()]}
+
+    def start_sweep(self, confirm: Any, erase: bool) -> None:
+        if not self.auto:
+            raise UserError("This is not the automatic version.")
+        if self.job.state == "running":
+            raise UserError("Please wait for the current step to finish.")
+        if self.refs_problem or any(self.notes.values()) or len(self.notes) < MIN_SWEEP_REFS:
+            raise UserError(f"Add at least {MIN_SWEEP_REFS} good photos and remove any marked in red.")
+        if self.sweep_state() is None:
+            if confirm != "DELETE":
+                raise UserError("Type DELETE to start.")
+            stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+            state = {"erase": erase, "log": str(self.home / "logs" / f"deleted-{stamp}.csv")}
+            temporary = self.sweep_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(temporary, self.sweep_file)
+        self.start("sweep", self.sweep)
+
+    def sweep(self) -> str:
+        state = self.sweep_state()
+        if state is None:
+            raise UserError("Please start again.")
+        a, settings = self.options(False)
+        _, thorough = self.options(True)
+        get_engine = lambda: self.engine(a.det_size, a.device)  # noqa: E731
+        log_path = Path(state["log"])
+        cache = Cache(a.cache)
+        try:
+            self.phase("Checking your photos")
+            notes: dict[str, str] = {}
+            refs = load_references(a, cache, settings, get_engine, notes, alone=True)
+            if any(notes.values()) or len(refs.names) < MIN_SWEEP_REFS:
+                raise UserError("The photos of the person need checking again. Nothing was deleted by this start.")
+            sweeper = Sweeper(
+                machine.places(), self.user_home,
+                exclusions([self.home, Path(__file__).parents[1]]), log_path, refs, self.job.cancel,
+                lambda totals: setattr(self.job, "note", totals.text()), self.remember)
+            self.job.note = sweeper.totals.text()
+            totals = sweeper.run(cache, settings, [thorough], get_engine, a.workers, self.phase, self.progress)
+        finally:
+            cache.close()
+        text = f"Finished. {summary(totals)}\nList of deleted files: {log_path}"
+        if totals.lost_drives:
+            return (f"Not finished: a drive was disconnected ({', '.join(totals.lost_drives)}). "
+                    f"Connect it, then press Continue.\n{summary(totals)}")
+        self.sweep_file.unlink(missing_ok=True)
+        if state.get("erase"):
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{a.cache}{suffix}").unlink(missing_ok=True)
+            shutil.rmtree(self.refs_dir, ignore_errors=True)
+            self.refs_dir.mkdir(exist_ok=True)
+            self.notes, self.boxes = {}, {}
+            _decoded.cache_clear()
+            text += "\nThe photos you added here and all saved face data have been erased."
+        return text
+
     # --- previews
 
     def reference_preview(self, name: str) -> bytes:
         if name not in self.notes:
             raise KeyError(name)
         with self.preview_slots:
-            return _jpeg(load_image(str(self.refs_dir / name), 320))
+            if name not in self.boxes:
+                return _jpeg(load_image(str(self.refs_dir / name), 320))
+            # Show the face that will be searched for, so a wrong one is obvious.
+            image = load_image(str(self.refs_dir / name), 1920)
+            return _jpeg(_face_crop(image, self.boxes[name], 280))
 
     def preview(self, n: int, face: bool) -> bytes:
         row = self.results[n].row
@@ -389,6 +475,14 @@ def _jpeg(image: np.ndarray) -> bytes:
     return data.tobytes()
 
 
+def _face_crop(image: np.ndarray, box: tuple[float, float, float, float], size: int) -> np.ndarray:
+    height, width = image.shape[:2]
+    x1, y1, x2, y2 = (int(v) for v in box)
+    margin = int(max(x2 - x1, y2 - y1) * 0.4)
+    crop = image[max(0, y1 - margin):min(height, y2 + margin), max(0, x1 - margin):min(width, x2 + margin)]
+    return cv2.resize(crop, (size, max(1, round(size * crop.shape[0] / crop.shape[1]))))
+
+
 @functools.lru_cache(maxsize=6)
 def _decoded(path: str, media_type: str, timestamp: float | None, max_side: int) -> np.ndarray:
     if media_type == "video":
@@ -402,9 +496,7 @@ def _preview(path: str, media_type: str, timestamp: float | None, box: str,
     height, width = image.shape[:2]
     x1, y1, x2, y2 = (int(v) for v in box.split())
     if face:
-        margin = int(max(x2 - x1, y2 - y1) * 0.4)
-        crop = image[max(0, y1 - margin):min(height, y2 + margin), max(0, x1 - margin):min(width, x2 + margin)]
-        return _jpeg(cv2.resize(crop, (160, max(1, round(160 * crop.shape[0] / crop.shape[1])))))
+        return _jpeg(_face_crop(image, (x1, y1, x2, y2), 160))
     marked = image.copy()
     cv2.rectangle(marked, (x1, y1), (x2, y2), (60, 200, 255), max(3, max(height, width) // 160))
     scale = 480 / max(height, width)
@@ -478,7 +570,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/status":
             job = app.job
             self.json({"kind": job.kind, "state": job.state, "phase": job.phase, "done": job.done,
-                       "total": job.total, "seconds": time.time() - job.started, "message": job.message})
+                       "total": job.total, "seconds": time.time() - job.started, "message": job.message, "note": job.note})
+        elif path == "/api/mode":
+            self.json({"auto": app.auto})
+        elif path == "/api/sweep":
+            self.json(app.sweep_info())
         elif path == "/api/refs":
             self.json({"problem": app.refs_problem,
                        "refs": [{"name": n, "problem": p} for n, p in app.notes.items()]})
@@ -523,6 +619,8 @@ class Handler(BaseHTTPRequestHandler):
             app.start("scan", lambda: app.scan_folders(folders, bool(body.get("thorough"))))
         elif path == "/api/cancel":
             app.job.cancel.set()
+        elif path == "/api/sweep/start":
+            app.start_sweep(body.get("confirm"), bool(body.get("erase", True)))
         elif path == "/api/move":
             ids = [int(n) for n in body["ids"]]
             app.start("move", lambda: app.move(ids))
@@ -576,6 +674,15 @@ def already_running(run_file: Path) -> str | None:
         return None
 
 
+def running_mode(url: str) -> bool:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url.replace("/?", "/api/mode?"), timeout=2) as response:
+            return bool(json.load(response)["auto"])
+    except (OSError, ValueError, KeyError):
+        return False  # versions before automatic mode
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # odd file names must not crash printing
@@ -585,20 +692,30 @@ def main() -> int:
     home.mkdir(parents=True, exist_ok=True)
     run_file = home / "running.json"
     show = "--no-browser" not in sys.argv
+    auto = "--auto" in sys.argv
     url = already_running(run_file)
+    if url and running_mode(url) != auto:
+        print("Another version of this app is open. Close it with its Quit button, then try again.", file=sys.stderr)
+        return 1
     if url:
         print(f"Already running: {url}")
         if show:
             webbrowser.open(url)
         return 0
-    app = App(home)
+    if auto:
+        try:
+            machine.places()
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    app = App(home, auto)
     handler = type("BoundHandler", (Handler,), {"app": app})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     url = f"http://127.0.0.1:{server.server_address[1]}/?token={app.token}"
     run_file.touch(mode=0o600)
     run_file.write_text(json.dumps({"url": url}), encoding="utf-8")
-    print(f"\nFace Quarantine is running. If no browser opens, open this address:\n\n  {url}\n\n"
+    print(f"\n{'Photo Cleaner' if auto else 'Face Quarantine'} is running. If no browser opens, open this address:\n\n  {url}\n\n"
           "Keep this window open while you use it. Press Ctrl+C to quit.\n", flush=True)
     if show:
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

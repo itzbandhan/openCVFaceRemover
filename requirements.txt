@@ -1,0 +1,11 @@
+# Tested together on Python 3.12, macOS arm64.
+# NVIDIA GPU: replace onnxruntime with onnxruntime-gpu (never install both).
+# Do not add opencv-python-headless: insightface already installs opencv-python
+# and the two overwrite each other's files.
+insightface==2.2
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+pillow-heif==1.9.0
+tqdm==4.70.2

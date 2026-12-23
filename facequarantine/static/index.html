@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Quarantine</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Face Quarantine</h1>
+  <p>Runs only on this computer. Nothing is uploaded.</p>
+  <button id="quit" class="plain">Quit</button>
+</header>
+
+<div id="message" role="status" hidden></div>
+
+<main>
+  <section>
+    <h2>1. Who should be removed?</h2>
+    <p class="hint">Add 4–5 clear photos of <strong>the same person</strong>. Different angles, lighting and ages help. For someone else, run it again afterwards.</p>
+    <label id="drop" class="drop">
+      <input id="files" type="file" multiple accept="image/*,.heic,.heif">
+      <span><strong>Choose photos</strong> or drop them here</span>
+    </label>
+    <ul id="refs" class="refs"></ul>
+    <p id="refs-note" class="note" hidden></p>
+    <label id="accept-row" class="check" hidden><input id="accept" type="checkbox"> Continue without the photos marked in red</label>
+  </section>
+
+  <section>
+    <h2>2. Where should it look?</h2>
+    <p class="hint">Folders inside the ones you pick are included.</p>
+    <ul id="folders" class="folders"></ul>
+    <button id="add-folder">Add folder</button>
+    <label class="check"><input id="thorough" type="checkbox"> Look harder for small faces in group photos (much slower)</label>
+  </section>
+
+  <section>
+    <h2>3. Scan</h2>
+    <button id="scan" class="primary" disabled>Start scan</button>
+    <span id="scan-hint" class="hint"></span>
+    <div id="progress" hidden>
+      <progress id="bar"></progress>
+      <p><span id="phase"></span> <button id="cancel">Stop</button></p>
+    </div>
+  </section>
+
+  <section id="review" hidden>
+    <h2>4. Check the results</h2>
+    <p id="summary" class="hint"></p>
+    <details id="problems" hidden><summary></summary><pre></pre></details>
+    <div id="controls">
+      <label for="slider">Sensitivity</label>
+      <span class="hint">more photos</span>
+      <input id="slider" type="range" min="0.25" max="0.75" step="0.01" value="0.45">
+      <span class="hint">only sure matches</span>
+      <output id="slider-value"></output>
+    </div>
+    <p class="hint">Ticked files will be moved. Untick any that are wrong. The ones worth checking most are at the end of the ticked group and the start of the unticked group.</p>
+    <h3 id="yes-title"></h3>
+    <div id="yes" class="grid"></div>
+    <button id="yes-more" hidden>Show more</button>
+    <h3 id="no-title"></h3>
+    <div id="no" class="grid"></div>
+    <button id="no-more" hidden>Show more</button>
+    <div class="bar">
+      <button id="move" class="primary"></button>
+      <span class="hint">You can undo this. Nothing is deleted yet.</span>
+    </div>
+  </section>
+
+  <section id="quarantine" hidden>
+    <h2>Quarantined files</h2>
+    <p class="hint">Look through these folders in your file manager before deleting anything.</p>
+    <ul id="quarantines" class="folders"></ul>
+  </section>
+</main>
+
+<dialog id="browser">
+  <h2>Choose a folder</h2>
+  <div id="shortcuts" class="shortcuts"></div>
+  <form id="go"><input id="path" type="text" aria-label="Folder path" spellcheck="false"><button>Go</button></form>
+  <ul id="listing" class="listing"></ul>
+  <p id="browse-error" class="note" hidden></p>
+  <div class="bar"><button id="add-this" class="primary">Add this folder</button><button id="close-browser">Done</button></div>
+</dialog>
+
+<dialog id="confirm">
+  <h2>Delete permanently?</h2>
+  <p id="confirm-text"></p>
+  <form id="confirm-form">
+    <label for="confirm-word">Type DELETE to confirm</label>
+    <input id="confirm-word" type="text" autocomplete="off">
+    <div class="bar"><button class="danger">Delete permanently</button><button type="button" id="confirm-cancel">Keep files</button></div>
+  </form>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>

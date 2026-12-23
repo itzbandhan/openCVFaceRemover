@@ -1,0 +1,3 @@
+# The headless build needs no system graphics libraries on Linux. InsightFace
+# asks for opencv-python; installing both would make them overwrite each other.
+opencv-python ; sys_platform == "never"
